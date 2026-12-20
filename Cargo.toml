@@ -1,6 +1,6 @@
 [package]
 name = "wist-auth"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Reusable bearer-token authentication + minimal role scopes + failure rate limiting (extracted from wist-center / wist-ingest-ctrl)"
@@ -15,10 +15,12 @@ default = []
 serde = ["dep:serde"]
 axum = ["dep:axum", "dep:serde_json"]
 # 凭据登记表（验证侧）：校验 `register` 推来的摘要，本地按表比对。
-credential = ["dep:serde", "dep:serde_json", "signing"]
-# 授权记录的**签名契约**（Ed25519）：签发方签、验证方验。
+credential = ["serde", "dep:serde_json", "signing"]
+# 授权记录的**签名契约**（Ed25519 / P-384）：签发方签、验证方验。
 # 与 `credential` 一起用时，登记表在收到和从磁盘加载时都会验签。
 signing = ["dep:ring"]
+# 信任锚包（trust bundle）契约：类型 + canonical + 签名/验签 + 证书元数据校验。
+trust-bundle = ["serde", "dep:serde_json", "dep:pem", "dep:x509-parser", "dep:chrono", "signing"]
 
 [[example]]
 name = "verify_credential"
@@ -30,9 +32,14 @@ http = "1"
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 sha2 = "0.10"
-# Ed25519 签名 / 验签。只用到最基本的原语，不再引整套 PKI 库。
+# Ed25519 / ECDSA P-384 签名 / 验签。只用到最基本的原语，不再引整套 PKI 库。
 ring = { version = "0.17", optional = true }
+# trust-bundle：证书元数据解析与一致性校验（与 wist-pki 同版本）。
+pem = { version = "3", optional = true }
+x509-parser = { version = "0.16", optional = true }
+chrono = { version = "0.4", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
 toml = "0.8"
+rcgen = { version = "0.13", features = ["pem"] }

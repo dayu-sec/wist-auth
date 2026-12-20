@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.4.0] - 2026-12-20
+
+### Added（trust bundle 契约 + P-384 签名）
+
+- 新特性 `trust-bundle`：
+  - `TrustBundle` / `BundleAnchor` / `IssuerKeySet` / `IssuerRootKey` 等线类型与 canonical 编码
+    （bundle payload；keyset v1 / 带 roots 元数据的 v2）；
+  - bundle 与 issuer keyset 的签名/验签：root 公钥 pin、keyset generation 单调、
+    `verify_bundle_with_keysets` 按 root → keyset → bundle 顺序校验；
+  - 证书 PEM 元数据校验（拒绝私钥、弱签名算法、CA/leaf kind 不一致、通配符/非法主机名）；
+- `signing`：
+  - 支持 ECDSA P-384（96 字节固定签名、97 字节未压缩点公钥，`ecdsa-p384-sha384:<hex>` 公钥行）；
+  - 新增 `SignatureAlgorithm`、`VerifierKey` 与多公钥验签 / 公钥行解析，保留 Ed25519 兼容。
+
+### Changed（`credential`）
+
+- 授权记录携带 `signature_algorithm`（旧记录缺省按 Ed25519 兼容）；
+- 验签按公钥算法校验并 fail-closed（不静默降级到 Ed25519）；
+- 新签记录优先 P-384，旧 Ed25519 公钥在过渡期仍可用于验证存量记录。
+
 ## [0.3.0] - 2026-11-03
 
 ### Added（授权记录签名：Ed25519）

@@ -16,10 +16,15 @@ pub mod token;
 #[cfg(feature = "credential")]
 pub mod credential;
 
-/// 授权记录的签名契约（Ed25519）：签发方签、验证方验。
-/// 依赖 `credential`（记录形状），两者必须一起开。
-#[cfg(all(feature = "credential", feature = "signing"))]
+/// 签名契约（Ed25519 / ECDSA P-384）：签发方签、验证方验。
+///
+/// `credential` 只决定记录形状部分是否编译；`trust-bundle` 只需要 `signing`。
+#[cfg(feature = "signing")]
 pub mod signing;
+
+/// 信任锚包（trust bundle）契约：线类型、canonical、验签、证书元数据一致性。
+#[cfg(feature = "trust-bundle")]
+pub mod trust_bundle;
 
 #[cfg(feature = "serde")]
 pub mod config;
@@ -32,6 +37,9 @@ pub use policy::TokenConfig;
 pub use policy::{AuthPolicy, Scope};
 pub use ratelimit::FailureLimiter;
 pub use token::{bearer_token, constant_time_eq, sha256_hex, token_matches};
+
+#[cfg(feature = "signing")]
+pub use signing::{SignatureAlgorithm, VerifierKey};
 
 #[cfg(feature = "serde")]
 pub use config::AuthConfig;

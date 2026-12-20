@@ -38,7 +38,10 @@ pub struct CredentialEntry {
     pub revision: u64,
     #[serde(default)]
     pub revoked_at: Option<i64>,
-    /// 签发方对**本条授权记录**的 Ed25519 签名（小写 hex，64 字节）。
+    /// 签名算法：缺省 = `ed25519`（兼容旧记录）；新记录可为 `ecdsa-p384-sha384`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_algorithm: Option<String>,
+    /// 签发方对**本条授权记录**的签名（小写 hex；Ed25519 64 字节 / P-384 96 字节）。
     /// `None` = 未签名；验证方开了 `require_signature` 时会被拒收 / 加载时丢弃。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
@@ -148,9 +151,9 @@ pub struct StoreParams {
     /// - `register`：没有签名或验不过 → 拒收（`credential_signature_invalid`）；
     /// - 从磁盘加载：验不过的记录**直接丢弃**（并计入 `rejected_on_load`）。
     pub require_signature: bool,
-    /// 信任的签发方 Ed25519 公钥（裸 32 字节）。空 = 一把都不信（fail-closed）。
-    /// 支持同时放多把，用于轮换期。
-    pub issuer_public_keys: Vec<Vec<u8>>,
+    /// 信任的签发方公钥（带算法）。空 = 一把都不信（fail-closed）。
+    /// 支持同时放多把/多算法，用于轮换期。
+    pub issuer_public_keys: Vec<crate::signing::VerifierKey>,
 }
 
 impl StoreParams {
@@ -180,6 +183,8 @@ struct FileData {
 pub struct CredentialStore {
     path: Option<PathBuf>,
     params: StoreParams,
+    /// 当前信任的签发方公钥（keyset 热更新会替换它；初始值来自 `params.issuer_public_keys`）。
+    issuer_public_keys: RwLock<Vec<crate::signing::VerifierKey>>,
     state: RwLock<FileData>,
     /// 加载时因签名不合格被丢弃的条数（给（运维日志看）。
     rejected_on_load: usize,
@@ -207,6 +212,7 @@ impl CredentialStore {
         };
         let mut store = Self {
             path: Some(path),
+            issuer_public_keys: RwLock::new(params.issuer_public_keys.clone()),
             params,
             state: RwLock::new(FileData::default()),
             rejected_on_load: 0,
@@ -216,10 +222,13 @@ impl CredentialStore {
             let mut state = store.write_state();
             for entry in data.credentials {
                 if store.params.require_signature
-                    && !crate::signing::verify(
+                    && !crate::signing::verify_entry(
                         &entry,
                         entry.signature.as_deref().unwrap_or_default(),
-                        &store.params.issuer_public_keys,
+                        &store
+                            .issuer_public_keys
+                            .read()
+                            .unwrap_or_else(|err| err.into_inner()),
                     )
                 {
                     rejected += 1;
@@ -245,10 +254,27 @@ impl CredentialStore {
     pub fn in_memory(params: StoreParams) -> Self {
         Self {
             path: None,
+            issuer_public_keys: RwLock::new(params.issuer_public_keys.clone()),
             params,
             state: RwLock::new(FileData::default()),
             rejected_on_load: 0,
         }
+    }
+
+    /// 热更新签发方验签公钥（keyset 下发时调用）。下一次验签/校验即生效。
+    pub fn update_issuer_public_keys(&self, keys: Vec<crate::signing::VerifierKey>) {
+        *self
+            .issuer_public_keys
+            .write()
+            .unwrap_or_else(|err| err.into_inner()) = keys;
+    }
+
+    /// 当前生效的验签公钥（排障/测试用）。
+    pub fn issuer_public_keys(&self) -> Vec<crate::signing::VerifierKey> {
+        self.issuer_public_keys
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
     }
 
     /// 加载时因签名不合格被丢弃的条数。调用方应当把它写进启动日志。
@@ -413,12 +439,30 @@ impl CredentialStore {
         }
         entry.digest = normalize_digest(&entry.digest)
             .ok_or_else(|| CredentialError::Malformed("digest must be sha256 hex".into()))?;
+        let algorithm = match entry.signature_algorithm.as_deref().map(str::trim) {
+            None | Some("") => {
+                entry.signature_algorithm = None;
+                crate::signing::SignatureAlgorithm::Ed25519
+            }
+            Some(text) => {
+                let alg = crate::signing::SignatureAlgorithm::parse(text).map_err(|err| {
+                    CredentialError::Malformed(format!("signature_algorithm: {err}"))
+                })?;
+                entry.signature_algorithm = Some(alg.as_str().to_string());
+                alg
+            }
+        };
         if let Some(signature) = entry.signature.as_ref() {
             let normalized = signature.trim().to_ascii_lowercase();
-            if normalized.len() != 128 || !normalized.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Err(CredentialError::Malformed(
-                    "signature must be 64-byte Ed25519 hex".into(),
-                ));
+            let expected_len = algorithm.signature_len() * 2;
+            if normalized.len() != expected_len
+                || !normalized.chars().all(|c| c.is_ascii_hexdigit())
+            {
+                return Err(CredentialError::Malformed(format!(
+                    "signature must be {}-byte {} hex",
+                    algorithm.signature_len(),
+                    algorithm.as_str()
+                )));
             }
             entry.signature = Some(normalized);
         }
@@ -433,7 +477,14 @@ impl CredentialStore {
         let Some(signature) = entry.signature.as_deref() else {
             return Err(CredentialError::BadSignature);
         };
-        if crate::signing::verify(entry, signature, &self.params.issuer_public_keys) {
+        if crate::signing::verify_entry(
+            entry,
+            signature,
+            &self
+                .issuer_public_keys
+                .read()
+                .unwrap_or_else(|err| err.into_inner()),
+        ) {
             Ok(())
         } else {
             Err(CredentialError::BadSignature)
@@ -592,6 +643,7 @@ mod tests {
             expires_at: now + 10_000,
             revision,
             revoked_at: None,
+            signature_algorithm: None,
             signature: None,
         }
     }
@@ -843,6 +895,7 @@ mod tests {
     use ring::rand::SystemRandom;
     use ring::signature::Ed25519KeyPair;
 
+    use crate::signing::VerifierKey;
     use crate::signing::{public_key_from_pkcs8, sign};
 
     /// 生成一对 Ed25519 钥：返回 `(PKCS#8 私钥, 裸公钥)`。
@@ -855,7 +908,7 @@ mod tests {
     fn signed_params(public: Vec<u8>) -> StoreParams {
         StoreParams {
             require_signature: true,
-            issuer_public_keys: vec![public],
+            issuer_public_keys: vec![VerifierKey::ed25519(public).expect("ed25519 key")],
             ..params()
         }
     }
@@ -1076,7 +1129,10 @@ mod tests {
         // 新旧两把都信任；旧钥签的记录仍能登记。
         let two_keys = StoreParams {
             require_signature: true,
-            issuer_public_keys: vec![current_public.clone(), new_public],
+            issuer_public_keys: vec![
+                VerifierKey::ed25519(current_public.clone()).expect("ed25519 key"),
+                VerifierKey::ed25519(new_public).expect("ed25519 key"),
+            ],
             ..params()
         };
         let store = CredentialStore::in_memory(two_keys);
@@ -1087,7 +1143,7 @@ mod tests {
         // 完全不在白名单里的钥：拒。
         let store = CredentialStore::in_memory(StoreParams {
             require_signature: true,
-            issuer_public_keys: vec![current_public],
+            issuer_public_keys: vec![VerifierKey::ed25519(current_public).expect("ed25519 key")],
             ..params()
         });
         assert_eq!(
@@ -1176,5 +1232,81 @@ mod tests {
                 .expect_err("must reject"),
             CredentialError::BadSignature
         );
+    }
+
+    #[test]
+    fn p384_signed_entry_is_accepted_and_ed25519_compat_still_works() {
+        use crate::signing::{SignatureAlgorithm, generate_signing_key, sign_entry};
+
+        let (p384_private, p384_public) =
+            generate_signing_key(SignatureAlgorithm::EcdsaP384Sha384).expect("p384 key");
+        let p384_params = StoreParams {
+            require_signature: true,
+            issuer_public_keys: vec![VerifierKey::ecdsa_p384(p384_public).expect("p384 public")],
+            ..params()
+        };
+        let store = CredentialStore::in_memory(p384_params);
+        let mut p384_entry = entry(1);
+        p384_entry.digest = normalize_digest(&p384_entry.digest).expect("digest");
+        p384_entry.signature_algorithm =
+            Some(SignatureAlgorithm::EcdsaP384Sha384.as_str().to_string());
+        p384_entry.signature = Some(
+            sign_entry(
+                &p384_entry,
+                SignatureAlgorithm::EcdsaP384Sha384,
+                &p384_private,
+            )
+            .expect("sign p384"),
+        );
+        store.register(p384_entry).expect("register p384");
+        assert!(store.verify(TOKEN, "wist-center").is_ok());
+
+        // 同一套钥集里同时放 Ed25519 与 P-384：旧记录仍可登记。
+        let (ed_private, ed_public) =
+            generate_signing_key(SignatureAlgorithm::Ed25519).expect("ed key");
+        let mixed = StoreParams {
+            require_signature: true,
+            issuer_public_keys: vec![
+                VerifierKey::ecdsa_p384(
+                    crate::signing::public_key_from_pkcs8_with_alg(
+                        SignatureAlgorithm::EcdsaP384Sha384,
+                        &p384_private,
+                    )
+                    .expect("p384 pub"),
+                )
+                .expect("p384 public"),
+                VerifierKey::ed25519(ed_public).expect("ed public"),
+            ],
+            ..params()
+        };
+        let store = CredentialStore::in_memory(mixed);
+        let mut old_entry = entry(1);
+        old_entry.digest = normalize_digest(&old_entry.digest).expect("digest");
+        old_entry.signature = Some(
+            crate::signing::sign_entry(&old_entry, SignatureAlgorithm::Ed25519, &ed_private)
+                .expect("sign ed"),
+        );
+        store.register(old_entry).expect("register legacy ed25519");
+    }
+
+    #[test]
+    fn unsupported_algorithm_and_wrong_signature_length_are_rejected() {
+        let store = CredentialStore::in_memory(params());
+        let mut bad_alg = entry(1);
+        bad_alg.signature_algorithm = Some("rsa-sha256".to_string());
+        bad_alg.signature = Some("00".repeat(128));
+        assert!(matches!(
+            store.register(bad_alg).unwrap_err(),
+            CredentialError::Malformed(_)
+        ));
+
+        let mut wrong_len = entry(1);
+        wrong_len.signature_algorithm = Some("ecdsa-p384-sha384".to_string());
+        // P-384 固定签名必须是 96 字节（192 hex），128 hex 必须被拒。
+        wrong_len.signature = Some("00".repeat(128));
+        assert!(matches!(
+            store.register(wrong_len).unwrap_err(),
+            CredentialError::Malformed(_)
+        ));
     }
 }
