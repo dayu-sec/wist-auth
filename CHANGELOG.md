@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1] - 2026-12-20
+
+### Fixed
+
+- 修复 `trust_bundle` 中 `manual_contains` 的 clippy 告警（`purpose.contains(...)`），
+  确保 CI 的 `-D warnings` 门禁通过；无行为变更。
+
 ## [0.4.0] - 2026-12-20
 
 ### Added（trust bundle 契约 + P-384 签名）

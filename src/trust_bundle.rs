@@ -598,7 +598,7 @@ pub fn verify_bundle_with_keysets(
         }
         let mut trusted: Vec<(&IssuerPublicKey, VerifierKey)> = Vec::new();
         for key in &keyset.keys {
-            if !key.purpose.iter().any(|p| *p == KeyPurpose::TrustBundle) {
+            if !key.purpose.contains(&KeyPurpose::TrustBundle) {
                 continue;
             }
             if key.status == KeyStatus::Retired || !key_valid_at(key, now_unix) {
