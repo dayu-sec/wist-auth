@@ -1,6 +1,6 @@
 [package]
 name = "wist-auth"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Reusable bearer-token authentication + minimal role scopes + failure rate limiting (extracted from wist-center / wist-ingest-ctrl)"
@@ -21,6 +21,17 @@ credential = ["serde", "dep:serde_json", "signing"]
 signing = ["dep:ring"]
 # 信任锚包（trust bundle）契约：类型 + canonical + 签名/验签 + 证书元数据校验。
 trust-bundle = ["serde", "dep:serde_json", "dep:pem", "dep:x509-parser", "dep:chrono", "signing"]
+# 订阅者信封加密（X25519 + XChaCha20-Poly1305）：发布方用订阅者公钥封装 CEK，
+# 订阅者用自己私钥解；明文与 CEK 都不进信封。
+envelope = [
+    "serde",
+    "dep:serde_json",
+    "dep:getrandom",
+    "dep:hkdf",
+    "dep:chacha20poly1305",
+    "dep:x25519-dalek",
+    "dep:zeroize",
+]
 
 [[example]]
 name = "verify_credential"
@@ -38,6 +49,13 @@ ring = { version = "0.17", optional = true }
 pem = { version = "3", optional = true }
 x509-parser = { version = "0.16", optional = true }
 chrono = { version = "0.4", optional = true }
+# envelope：订阅者公钥加密。标准原语组合（X25519 ECDH + HKDF + XChaCha20-Poly1305），
+# 不自拼密码学；私钥/CEK 用 zeroize 清零。
+getrandom = { version = "0.3", optional = true }
+hkdf = { version = "0.12", optional = true }
+chacha20poly1305 = { version = "0.10", optional = true }
+x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"], optional = true }
+zeroize = { version = "1", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }

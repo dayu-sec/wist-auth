@@ -26,6 +26,10 @@ pub mod signing;
 #[cfg(feature = "trust-bundle")]
 pub mod trust_bundle;
 
+/// 订阅者信封加密契约（X25519 + XChaCha20-Poly1305）。
+#[cfg(feature = "envelope")]
+pub mod envelope;
+
 #[cfg(feature = "serde")]
 pub mod config;
 
@@ -48,6 +52,9 @@ pub use config::AuthConfig;
 pub use credential::{
     CredentialEntry, CredentialError, CredentialStore, StoreParams, VerifiedCredential,
 };
+
+#[cfg(feature = "envelope")]
+pub use envelope::{Envelope, EnvelopeRecipient, RecipientKey, SecretKey};
 
 #[cfg(feature = "axum")]
 pub use axum_response::{authorize_or_response, error_response};

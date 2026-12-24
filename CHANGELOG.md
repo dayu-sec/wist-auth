@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.0] - 2026-12-24
+
+### 新增（安全资源信封加密 `envelope` feature）
+
+- 新增可选 feature `envelope`：X25519 多收件人信封加密 + XChaCha20-Poly1305；
+  随机 CEK 加密明文，每个订阅者用自己的公钥封装一份 `wrapped_cek`，信封里不出现明文/CEK；
+- `SecretKey`（X25519，Drop 清零，`key_id()` 由公钥推导 `x25519-<sha256前16>`）；
+- `encrypt` / `decrypt`、`secret_aad`、`canonical_secret_bytes` / `canonical_secret_delete_bytes`（供 cred 推送签名）
+  与 `validate_secret_name`；
+- 标准原语组合（X25519 ECDH + HKDF-SHA256 + XChaCha20-Poly1305），不自行拼密码学。
+
 ## [0.4.1] - 2026-12-20
 
 ### Fixed
